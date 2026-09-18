@@ -1,0 +1,5 @@
+#!/bin/sh
+# Refuse a commit MESSAGE that carries a private string. Nothing watched
+# this before: the guard could pass while a name went into the log, and a
+# commit message is the part of a repo that gets quoted and pasted.
+exec python "$(git rev-parse --show-toplevel)/hooks/check_private.py" --message "$1"

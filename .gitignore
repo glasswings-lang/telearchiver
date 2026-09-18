@@ -1,0 +1,19 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+build/
+dist/
+
+# Never commit anything that could carry a credential or a conversation.
+*credentials*.json
+settings.json
+checkpoints.json
+session/
+*.session
+*.session-journal
+archive/
+private/
+
+# Commit messages are drafted here and committed with `git commit -F msg.txt`,
+# so there is always a draft to read before anything is written down.
+msg*.txt

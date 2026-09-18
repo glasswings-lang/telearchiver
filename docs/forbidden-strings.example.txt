@@ -1,0 +1,41 @@
+# EXAMPLE / TEMPLATE -- this file is safe to commit. The real list is not.
+#
+# WHAT IT IS
+# tests/test_no_private_strings.py turns the whole suite red if any string
+# listed here turns up in a tracked file. It is how "we took that name out"
+# stays true instead of being true once. Add a real name, handle, email or
+# machine identifier and it can no longer be committed by accident.
+#
+# WHY THIS ONE IS ONLY A TEMPLATE
+# The real list lives at  docs/private/forbidden-strings.txt , which is
+# gitignored on purpose: a list of exactly the things that must never be
+# published is the worst possible file to publish. The real one never leaves
+# this machine. This one only shows the format.
+#
+# TURNING IT ON -- no code involved
+#   1. Copy this file to   docs/private/forbidden-strings.txt
+#   2. Open the copy in any text editor. Notepad is fine.
+#   3. One string to forbid per line. Save.
+#   4. Run  python tests/run_all.py  and it starts checking.
+# Adding another name later is opening that file and adding a line. If the
+# file is not there, the check skips rather than blocking anything.
+#
+# FORMAT
+#   - One string per line. Blank lines and lines starting with # are ignored.
+#   - Matching ignores case and matches inside longer words:
+#       Lastname      matches "lastname", "LastnameTheKin", "lastnames"
+#   - Start a line with =  to match a whole word only, for a name that is
+#     also an ordinary word:
+#       =ash          matches the name "ash", but not "crash" or "hashed"
+#
+# WHAT IT WILL NOT CATCH
+# Only what you tell it. A name you never added is invisible to it. So is
+# context -- a fixture built from real notes, a comment that only makes sense
+# if you were there. And it reads the files as they are now, so it says
+# nothing about what is already in the history.
+#
+# The lines below are invented. Delete them and put your own in.
+
+Jane Doe
+janedoe
+=ash

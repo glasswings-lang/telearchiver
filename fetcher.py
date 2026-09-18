@@ -1,0 +1,264 @@
+"""The run itself: walk the conversations, save what is new, say what happened.
+
+Safe to stop and safe to re-run, and those are the same property. Every
+message is written with its id, so a second pass over ground already covered
+adds nothing — which is what makes the checkpoint an optimisation rather than
+the one thing standing between you and a ruined archive. The tool this
+replaces had it the other way round.
+
+The session lives in the config directory, never beside the archive. See
+`ta_paths` for why that is the most important line in this project.
+"""
+
+import asyncio
+
+import archive as archive_mod
+import resume
+import settings as settings_mod
+import ta_paths
+import telegram_api as tg
+
+
+class Run:
+    """One archiving pass. Reports through `on_status`, stops when asked."""
+
+    def __init__(self, values=None, on_status=None, nap=None):
+        self.values = values if values is not None else settings_mod.load()
+        self.on_status = on_status or (lambda _t: None)
+        self._stop = False
+        self.pacer = tg.Pacer(on_status=self.on_status, nap=nap,
+                              should_stop=lambda: self._stop)
+        self.saved = 0
+        self.media_saved = 0
+        self.conversations = 0
+
+    def stop(self):
+        self._stop = True
+
+    # --- one conversation -------------------------------------------------
+
+    async def one_conversation(self, client, entity, checkpoints, root):
+        title = tg.entity_title(entity)
+        kind = tg.entity_kind(entity)
+        key = tg.peer_key(entity)
+        conv = archive_mod.Conversation(root, title, kind, key)
+
+        from_id = resume.resume_point(checkpoints.get(key),
+                                      conv.highest_id())
+        self.on_status("%s (%s): looking for anything after message %d."
+                       % (title, kind, from_id))
+
+        pause_msg = float(self.values.get("pause_between_messages") or 0)
+        pause_media = float(self.values.get("pause_between_media") or 0)
+        want_media = bool(self.values.get("download_media", True))
+        cap_mb = int(self.values.get("max_media_mb") or 0)
+
+        added = 0
+        media_here = 0
+        highest = from_id
+
+        # An outer loop, because a flood-wait almost always arrives DURING
+        # the iteration rather than when it is set up -- and an async
+        # generator cannot be resumed once it has raised. So the iterator is
+        # rebuilt from wherever we got to, which is safe precisely because
+        # every message is written with its id.
+        from telethon.errors import FloodWaitError
+        while True:
+            if self._stop:
+                raise tg.Stopped()
+            batch = []
+            try:
+                async for message in client.iter_messages(
+                        entity, min_id=highest, reverse=True):
+                    if self._stop:
+                        raise tg.Stopped()
+                    sender_name = await self._sender_name(client, message)
+                    media = await self._media_for(client, message, conv,
+                                                  title, want_media, cap_mb,
+                                                  pause_media)
+                    if media and media.get("saved_as"):
+                        media_here += 1
+                    batch.append(tg.to_dict(message, sender_name, media))
+                    highest = max(highest,
+                                  int(getattr(message, "id", 0) or 0))
+                    if len(batch) >= 100:
+                        added += self._flush(conv, batch, checkpoints, key,
+                                             highest)
+                        batch = []
+                        self.on_status("%s: %d saved so far." % (title, added))
+                    await self.pacer.pause(pause_msg)
+            except FloodWaitError as e:
+                # Save what we have before waiting. A pause is not a reason
+                # to hold a hundred messages in memory and lose them if the
+                # run is stopped during it.
+                if batch:
+                    added += self._flush(conv, batch, checkpoints, key,
+                                         highest)
+                seconds = int(getattr(e, "seconds", 0) or 0)
+                if seconds > self.pacer.long_wait:
+                    self.on_status(
+                        "Telegram wants %d minutes before it will give any "
+                        "more of %s. Stopping here rather than appearing to "
+                        "hang. Everything so far is saved, and starting "
+                        "again picks up where this stopped."
+                        % (round(seconds / 60), title))
+                    return added
+                self.pacer.waits += 1
+                self.pacer.seconds_waited += seconds + self.pacer.margin
+                self.on_status(
+                    "Telegram asked us to slow down partway through %s. "
+                    "Waiting %d seconds, then carrying on from message %d. "
+                    "Nothing is lost." % (title, seconds, highest))
+                await self.pacer.pause(seconds + self.pacer.margin)
+                continue
+            if batch:
+                added += self._flush(conv, batch, checkpoints, key, highest)
+            break
+
+        if added:
+            if self.values.get("write_text", True):
+                conv.rebuild_text()
+            self.on_status("%s: %d new message%s, %d file%s."
+                           % (title, added, "" if added == 1 else "s",
+                              media_here, "" if media_here == 1 else "s"))
+        self.saved += added
+        self.media_saved += media_here
+        return added
+
+    async def _media_for(self, client, message, conv, title, want_media,
+                         cap_mb, pause_media):
+        """What to record about an attachment, and whether to fetch it.
+
+        A file that is not downloaded is still written down as having been
+        there. The old version turned everything it skipped into the words
+        "<Media Message>", which is indistinguishable from a file that failed
+        and from one that was never noticed.
+        """
+        kindword = tg.media_kind(message)
+        if not kindword:
+            return None
+        media = {"kind": kindword}
+        size = tg.media_bytes(message)
+        if size:
+            media["bytes"] = size
+        if not want_media:
+            media["not_saved"] = "downloads are switched off"
+            return media
+        if cap_mb and size and size > cap_mb * 1024 * 1024:
+            media["not_saved"] = "larger than the %d MB limit" % cap_mb
+            return media
+        saved = await self._download(client, message, conv, title)
+        if saved:
+            media["saved_as"] = saved
+        else:
+            media["not_saved"] = "download failed"
+        await self.pacer.pause(pause_media)
+        return media
+
+    def _flush(self, conv, batch, checkpoints, key, highest):
+        added, _skipped = conv.add(batch)
+        # The checkpoint moves only after the messages are on disk. The other
+        # order loses whatever was in flight, silently, and looks like success.
+        if highest:
+            checkpoints.set(key, highest)
+        return added
+
+    async def _sender_name(self, client, message):
+        try:
+            sender = await self.pacer.run(message.get_sender,
+                                          "finding out who spoke")
+        except Exception:
+            return None
+        if sender is None:
+            return None
+        return tg.entity_title(sender)
+
+    async def _download(self, client, message, conv, title):
+        name = "msg_%s" % getattr(message, "id", "unknown")
+        try:
+            path = await self.pacer.run(
+                lambda: client.download_media(
+                    message, file=str(conv.media_dir / name)),
+                "downloading a file from %s" % title)
+        except tg.Stopped:
+            raise
+        except Exception as e:
+            self.on_status("A file from %s could not be downloaded: %s"
+                           % (title, e))
+            return None
+        if not path:
+            return None
+        import os
+        return os.path.basename(path)
+
+    # --- the whole run ----------------------------------------------------
+
+    async def go(self, client):
+        root = settings_mod.archive_dir(self.values)
+        checkpoints = archive_mod.Checkpoints(ta_paths.checkpoint_file())
+        self.on_status("Asking Telegram what conversations there are...")
+        dialogs = await self.pacer.run(client.get_dialogs,
+                                       "listing your conversations")
+        pause_chat = float(self.values.get("pause_between_chats") or 0)
+        wanted = [d for d in dialogs
+                  if settings_mod.wanted(tg.entity_title(d.entity),
+                                         self.values)]
+        self.on_status("%d conversation%s to go through, of %d."
+                       % (len(wanted), "" if len(wanted) == 1 else "s",
+                          len(dialogs)))
+        for dialog in wanted:
+            if self._stop:
+                break
+            try:
+                await self.one_conversation(client, dialog.entity,
+                                            checkpoints, root)
+            except tg.Stopped:
+                break
+            except Exception as e:
+                # Named, never swallowed. The old version printed that it had
+                # saved a conversation it had in fact given up on.
+                self.on_status("Stopped on %s: %s. Moving to the next one; "
+                               "this one resumes where it left off."
+                               % (tg.entity_title(dialog.entity), e))
+            self.conversations += 1
+            await self.pacer.pause(pause_chat)
+        return self.summary()
+
+    def summary(self):
+        bits = ["Done. %d message%s saved across %d conversation%s, and %d "
+                "file%s."
+                % (self.saved, "" if self.saved == 1 else "s",
+                   self.conversations, "" if self.conversations == 1 else "s",
+                   self.media_saved, "" if self.media_saved == 1 else "s")]
+        if self.pacer.waits:
+            bits.append("Telegram asked us to slow down %d time%s, costing "
+                        "about %d seconds of waiting."
+                        % (self.pacer.waits,
+                           "" if self.pacer.waits == 1 else "s",
+                           round(self.pacer.seconds_waited)))
+        if self._stop:
+            bits.append("Stopped early, at your request. Nothing is lost.")
+        return " ".join(bits)
+
+
+async def run_with_client(values, on_status, should_stop=None):
+    """Connect, sign in if needed, and archive. Returns the summary line."""
+    from telethon import TelegramClient
+    api_id, api_hash = settings_mod.load_credentials()
+    if not api_id or not api_hash:
+        return ("No Telegram API credentials yet. They come from "
+                "my.telegram.org and go in the two boxes above.")
+    run = Run(values, on_status)
+    if should_stop is not None:
+        run.pacer.should_stop = should_stop
+    client = TelegramClient(
+        str(ta_paths.session_path()), int(api_id), api_hash,
+        # Never sleep through a flood-wait silently. The whole point.
+        flood_sleep_threshold=0)
+    async with client:
+        return await run.go(client)
+
+
+def run_blocking(values, on_status, should_stop=None):
+    """For calling from a worker thread."""
+    return asyncio.run(run_with_client(values, on_status, should_stop))

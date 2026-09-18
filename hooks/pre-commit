@@ -1,0 +1,4 @@
+#!/bin/sh
+# Refuse a commit whose staged content carries a private string.
+# See hooks/check_private.py. Bypass with --no-verify if you are certain.
+exec python "$(git rev-parse --show-toplevel)/hooks/check_private.py" --staged
