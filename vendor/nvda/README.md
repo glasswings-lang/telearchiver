@@ -12,7 +12,7 @@ something, and there is no other way to do it.
 
 The DLLs sit here as separate files, never packed inside an executable, so
 they stay user-replaceable per LGPL 2.1 section 6(b) — drop in your own build
-of the same-named file and it is used instead. `K2T_NVDA_DLL` overrides the
+of the same-named file and it is used instead. `TELEARCHIVER_NVDA_DLL` overrides the
 path entirely, which is the section 6(b) mechanism made explicit.
 
 **Written offer (LGPL 2.1 section 6(c)):** the corresponding source is the
