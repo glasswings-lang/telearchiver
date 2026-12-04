@@ -362,23 +362,37 @@ class SettingsFrame(wx.Frame):
         self.start_btn.SetLabel("Stop &archiving")
         self._say("Starting. " + describe_pace(self._values))
 
-        def worker():
-            import asyncio
-            from telethon import TelegramClient
-            stored_id, stored_hash = settings_mod.load_credentials()
-            try:
-                client = TelegramClient(
-                    str(ta_paths.session_path()), int(stored_id), stored_hash,
-                    # Never sleep through a rate limit silently. The whole
-                    # reason this program exists in this shape.
-                    flood_sleep_threshold=0)
-            except ValueError:
-                self._say("The API id has to be a number. Check it against "
-                          "my.telegram.org.")
-                self._finished()
-                return
+        self._thread = threading.Thread(target=self._work, daemon=True)
+        self._thread.start()
 
-            async def go():
+    def _work(self):
+        """The run, on its own thread.
+
+        The Telegram client is made INSIDE the event loop that uses it, and
+        disconnected in that same loop. Made outside one, on a worker thread,
+        Telethon 1.38 on Python 3.12 raises "There is no current event loop"
+        at once (4 Dec 2026): the thread died before connecting, the window
+        has no console to show it, and the run looked as if it had started
+        and done nothing. Every failure is now said out loud.
+        """
+        import asyncio
+        stored_id, stored_hash = settings_mod.load_credentials()
+        try:
+            api_id = int(stored_id)
+        except (TypeError, ValueError):
+            self._say("The API id has to be a number. Check it against "
+                      "my.telegram.org.")
+            self._finished()
+            return
+
+        async def go():
+            from telethon import TelegramClient
+            client = TelegramClient(
+                str(ta_paths.session_path()), api_id, stored_hash,
+                # Never sleep through a rate limit silently. The whole
+                # reason this program exists in this shape.
+                flood_sleep_threshold=0)
+            try:
                 await client.connect()
                 if not await client.is_user_authorized():
                     self._say("This sign-in has not been done yet. Use "
@@ -388,22 +402,20 @@ class SettingsFrame(wx.Frame):
                     if not ok:
                         return "Not signed in, so nothing was archived."
                 return await self._run.go(client)
-
-            try:
-                summary = asyncio.run(go())
-                if summary:
-                    self._say(summary)
-            except Exception as e:
-                self._say("Stopped: %s" % e)
             finally:
                 try:
-                    asyncio.run(client.disconnect())
+                    await client.disconnect()
                 except Exception:
                     pass
-                self._finished()
 
-        self._thread = threading.Thread(target=worker, daemon=True)
-        self._thread.start()
+        try:
+            summary = asyncio.run(go())
+            if summary:
+                self._say(summary)
+        except Exception as e:
+            self._say("Stopped: %s" % e)
+        finally:
+            self._finished()
 
     def _finished(self):
         self._run = None
