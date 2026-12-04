@@ -41,8 +41,16 @@ def _running_a_test():
     the check that gets forgotten, and forgetting means writing into the real
     archive -- or worse here, touching the real session.
     """
-    argv = " ".join(sys.argv).lower()
-    return "test" in argv or "pytest" in argv
+    # Only a test file's own name counts, never the folder it was run from
+    # (4 Dec 2026): "test" anywhere in the command line caught folders like
+    # "telearchiver-latest" or "Contest", and the program then kept a real
+    # person's settings and sign-in in a throwaway folder deleted on close,
+    # and said nothing aloud. The built program is never a test.
+    if getattr(sys, "frozen", False):
+        return False
+    names = [os.path.basename(str(a)).lower() for a in sys.argv[:2]]
+    return any(n.startswith("test_") or n in ("run_all.py", "_gui_runner.py")
+               or "pytest" in n for n in names)
 
 
 def home_override():

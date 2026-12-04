@@ -17,3 +17,6 @@ private/
 # Commit messages are drafted here and committed with `git commit -F msg.txt`,
 # so there is always a draft to read before anything is written down.
 msg*.txt
+
+# The clean environment the exe is built from.
+.venv/

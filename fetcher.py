@@ -11,6 +11,7 @@ The session lives in the config directory, never beside the archive. See
 """
 
 import asyncio
+import os
 
 import archive as archive_mod
 import conversations as conv_list
@@ -18,6 +19,25 @@ import resume
 import settings as settings_mod
 import ta_paths
 import telegram_api as tg
+
+
+# A file at least this big is announced before it downloads, with progress
+# as it goes (4 Dec 2026: a run sat silent for over ten minutes on one file).
+BIG_FILE_BYTES = 10 * 1024 * 1024
+# A download that gets no new bytes for this long has stalled: it's given up
+# on and tried once more, then written down as stopped partway.
+STALL_SECONDS = 120
+
+
+class DownloadStalled(Exception):
+    """No bytes arrived for STALL_SECONDS."""
+
+
+def size_words(n):
+    mb = n / (1024 * 1024)
+    if mb >= 1024:
+        return "%.1f GB" % (mb / 1024)
+    return "%d MB" % max(1, round(mb))
 
 
 class Run:
@@ -32,6 +52,10 @@ class Run:
         self.saved = 0
         self.media_saved = 0
         self.conversations = 0
+        # How long a download may go without new bytes, and how often that's
+        # checked. Settable so tests don't wait two real minutes.
+        self.stall_seconds = STALL_SECONDS
+        self.check_every = 5.0
 
     def stop(self):
         self._stop = True
@@ -148,11 +172,12 @@ class Run:
         if cap_mb and size and size > cap_mb * 1024 * 1024:
             media["not_saved"] = "larger than the %d MB limit" % cap_mb
             return media
-        saved = await self._download(client, message, conv, title)
+        saved, why = await self._download(client, message, conv, title,
+                                          size, kindword)
         if saved:
             media["saved_as"] = saved
         else:
-            media["not_saved"] = "download failed"
+            media["not_saved"] = why or "download failed"
         await self.pacer.pause(pause_media)
         return media
 
@@ -174,23 +199,103 @@ class Run:
             return None
         return tg.entity_title(sender)
 
-    async def _download(self, client, message, conv, title):
+    async def _download(self, client, message, conv, title, size=0,
+                        kind="file"):
+        """Fetch one file. Returns (saved name, None) or (None, why not).
+
+        Never silent (4 Dec 2026): a big file is announced with its size,
+        then a quarter, half and three quarters done; a download that gets
+        no new bytes for STALL_SECONDS is given up on and tried once more,
+        and if it stalls again it's written down as stopped partway and the
+        run carries on. Before this, one stalled file hung a run for as long
+        as anyone waited, with nothing said and nothing saved.
+        """
         name = "msg_%s" % getattr(message, "id", "unknown")
+        big = bool(size and size >= BIG_FILE_BYTES)
+        if big:
+            self.on_status("Downloading a %s %s from %s. Progress follows."
+                           % (size_words(size), kind, title))
+        minutes = max(1, round(self.stall_seconds / 60))
+        for attempt in (1, 2):
+            try:
+                path = await self.pacer.run(
+                    lambda: self._watched_download(client, message, conv,
+                                                   name, title, big),
+                    "downloading a file from %s" % title)
+            except tg.Stopped:
+                raise
+            except DownloadStalled:
+                self._remove_partial(conv, name)
+                if attempt == 1:
+                    self.on_status(
+                        "A %s from %s stopped coming in: nothing for %d "
+                        "minute%s. Trying it once more."
+                        % (kind, title, minutes, "" if minutes == 1 else "s"))
+                    continue
+                self.on_status(
+                    "It stalled again, so that %s is written down as stopped "
+                    "partway, and the archive carries on." % kind)
+                return None, ("download stopped partway (no progress for %d "
+                              "minute%s, twice)"
+                              % (minutes, "" if minutes == 1 else "s"))
+            except Exception as e:
+                self.on_status("A file from %s could not be downloaded: %s"
+                               % (title, e))
+                return None, "download failed: %s" % e
+            if not path:
+                return None, "download failed"
+            if big:
+                self.on_status("Done: the %s from %s." % (kind, title))
+            return os.path.basename(path), None
+        return None, "download failed"
+
+    async def _watched_download(self, client, message, conv, name, title,
+                                big):
+        """download_media, watched: progress said for a big file, and a stall
+        (no new bytes for stall_seconds) raises DownloadStalled. A request to
+        stop is answered within check_every seconds, mid-file."""
+        loop = asyncio.get_running_loop()
+        state = {"last": loop.time(), "said": 0}
+        words = ["", "a quarter", "half", "three quarters"]
+
+        def progress(done, total):
+            state["last"] = loop.time()
+            if big and total:
+                q = int(done * 4 / total)
+                if 1 <= q <= 3 and q > state["said"]:
+                    state["said"] = q
+                    self.on_status("%s: %s of the %s done."
+                                   % (title, words[q], size_words(total)))
+
+        task = asyncio.ensure_future(client.download_media(
+            message, file=str(conv.media_dir / name),
+            progress_callback=progress))
         try:
-            path = await self.pacer.run(
-                lambda: client.download_media(
-                    message, file=str(conv.media_dir / name)),
-                "downloading a file from %s" % title)
-        except tg.Stopped:
-            raise
-        except Exception as e:
-            self.on_status("A file from %s could not be downloaded: %s"
-                           % (title, e))
-            return None
-        if not path:
-            return None
-        import os
-        return os.path.basename(path)
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=self.check_every)
+                if task in done:
+                    return task.result()
+                if self._stop:
+                    raise tg.Stopped()
+                if loop.time() - state["last"] > self.stall_seconds:
+                    raise DownloadStalled()
+        finally:
+            if not task.done():
+                task.cancel()
+                try:
+                    await task
+                except BaseException:
+                    pass
+
+    @staticmethod
+    def _remove_partial(conv, name):
+        """A stalled download can leave part of a file behind; it must not
+        look like a saved one."""
+        for p in conv.media_dir.glob(name + "*"):
+            try:
+                p.unlink()
+            except OSError:
+                pass
 
     # --- the whole run ----------------------------------------------------
 

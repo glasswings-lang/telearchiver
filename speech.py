@@ -41,8 +41,16 @@ def _running_a_test():
     ta_paths: a rule each test has to remember is the rule that gets
     forgotten -- and here forgetting means a suite that talks over whatever
     the person is actually reading."""
-    argv = " ".join(sys.argv).lower()
-    return "test" in argv or "pytest" in argv
+    # Only a test file's own name counts, never the folder it was run from
+    # (4 Dec 2026): "test" anywhere in the command line caught folders like
+    # "telearchiver-latest" or "Contest", and the program then kept a real
+    # person's settings and sign-in in a throwaway folder deleted on close,
+    # and said nothing aloud. The built program is never a test.
+    if getattr(sys, "frozen", False):
+        return False
+    names = [os.path.basename(str(a)).lower() for a in sys.argv[:2]]
+    return any(n.startswith("test_") or n in ("run_all.py", "_gui_runner.py")
+               or "pytest" in n for n in names)
 
 
 def _candidate_paths():
