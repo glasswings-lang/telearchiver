@@ -13,6 +13,7 @@ The session lives in the config directory, never beside the archive. See
 import asyncio
 
 import archive as archive_mod
+import conversations as conv_list
 import resume
 import settings as settings_mod
 import ta_paths
@@ -200,9 +201,16 @@ class Run:
         dialogs = await self.pacer.run(client.get_dialogs,
                                        "listing your conversations")
         pause_chat = float(self.values.get("pause_between_chats") or 0)
+        # Every pass refreshes the list the window shows, since it has it.
+        rows = [conv_list.row(tg.peer_key(d.entity), tg.entity_title(d.entity),
+                              tg.entity_kind(d.entity)) for d in dialogs]
+        try:
+            conv_list.save_list(rows)
+        except OSError:
+            pass
         wanted = [d for d in dialogs
-                  if settings_mod.wanted(tg.entity_title(d.entity),
-                                         self.values)]
+                  if conv_list.wanted(tg.peer_key(d.entity),
+                                      tg.entity_title(d.entity), self.values)]
         self.on_status("%d conversation%s to go through, of %d."
                        % (len(wanted), "" if len(wanted) == 1 else "s",
                           len(dialogs)))

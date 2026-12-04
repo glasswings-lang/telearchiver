@@ -73,7 +73,7 @@ class FakeRun:
 
 
 class Stub:
-    """Just what _work needs from the window."""
+    """Just what _work needs from the window (defined after the import)."""
 
     def __init__(self, run):
         self._run = run
@@ -88,6 +88,9 @@ class Stub:
 
     async def _sign_in(self, client):
         return False
+
+    # The real connecting code, which Start and Load share.
+    _with_client = settings_window.SettingsFrame._with_client
 
 
 settings_mod.save_credentials("12345", "0123456789abcdef0123456789abcdef")
@@ -119,6 +122,44 @@ check("a failure is said out loud",
       any("Stopped: the network went away" in s for s in stub.said), stub.said)
 check("...still disconnects", events[-1:] == ["disconnect"], events)
 check("...and the Start button still comes back", stub.finished)
+
+# --- Load my conversations runs the same way, on its own thread ----------
+import conversations as conv_list  # noqa: E402
+from telethon.tl.types import Channel, User  # noqa: E402
+
+
+class ListingClient(OfflineClient):
+    async def get_dialogs(self):
+        class A:
+            entity = User(id=444, first_name="Deleted Account")
+
+        class B:
+            entity = Channel(id=1003, title="Noisy Channel", photo=None,
+                             date=None, broadcast=True)
+        return [A(), B()]
+
+
+telethon.TelegramClient = ListingClient
+filled = []
+stub = Stub(FakeRun())
+stub._fill_conversations = filled.append
+settings_window.wx.CallAfter = lambda fn, *a: fn(*a)   # no event loop here
+t = threading.Thread(target=settings_window.SettingsFrame._list_work,
+                     args=(stub,))
+t.start()
+t.join(30)
+check("Load fetches the conversations on a worker thread",
+      filled and [r["title"] for r in filled[0]]
+      == ["Deleted Account", "Noisy Channel"], filled)
+check("...keyed by unique id, with what each one is",
+      filled and [(r["key"], r["kind"]) for r in filled[0]]
+      == [("444", "User"), ("-1000000001003", "Channel")], filled)
+check("...kept on disk so the window shows it next time",
+      [r["title"] for r in conv_list.load_list()]
+      == ["Deleted Account", "Noisy Channel"])
+check("...and says how many it found",
+      any("Found 2 conversations" in s for s in stub.said), stub.said)
+telethon.TelegramClient = OfflineClient
 
 settings_mod.save_credentials("not-a-number", "x")
 stub = Stub(FakeRun())

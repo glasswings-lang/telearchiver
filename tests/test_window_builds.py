@@ -51,9 +51,22 @@ settings_mod.save({"archive_dir": tempfile.mkdtemp(prefix="ta-arc-"),
                    "pause_between_media": 1.5,
                    "download_media": False,
                    "max_media_mb": 50,
-                   "only_chats": ["Someone", "A Group"],
+                   # The old typed lists, from before the window listed
+                   # conversations: they must carry over as unticked lines.
+                   "only_chats": [],
                    "skip_chats": ["Noisy Channel"]})
 settings_mod.save_credentials("12345", "abc123hash")
+
+# A list of conversations as the Load button (or a run) leaves it: two with
+# the same name, and a deleted account.
+import conversations as conv_list  # noqa: E402
+conv_list.save_list([
+    conv_list.row("111", "Someone", "User"),
+    conv_list.row("-222", "A Group", "Group"),
+    conv_list.row("-1003", "Noisy Channel", "Channel"),
+    conv_list.row("444", "Deleted Account", "User"),
+    conv_list.row("555", "Deleted Account", "User"),
+])
 
 import settings_window as sw  # noqa: E402
 
@@ -70,9 +83,27 @@ check("the api hash is shown", frame.hash_field.GetValue() == "abc123hash")
 check("the pause is shown", frame.pause_field.GetValue() == "0.25")
 check("the download switch is shown off", frame.media_box.GetValue() is False)
 check("the size cap is shown", frame.cap_field.GetValue() == "50")
-check("the only-these list is shown one per line",
-      frame.only_field.GetValue() == "Someone\nA Group")
-check("the skip list is shown", frame.skip_field.GetValue() == "Noisy Channel")
+lines = [frame.conv_list.GetString(i) for i in range(frame.conv_list.GetCount())]
+check("each conversation reads as its name and what it is",
+      lines[:3] == ["Someone, person", "A Group, group", "Noisy Channel, channel"])
+check("two with the same name get their ids, so they can be told apart",
+      lines[3:] == ["Deleted Account, person, id 444",
+                    "Deleted Account, person, id 555"])
+ticks = [frame.conv_list.IsChecked(i) for i in range(len(lines))]
+check("the old Skip list carried over as an unticked line",
+      ticks == [True, True, False, True, True])
+check("the list is in the tab order, with Load right after it",
+      frame.conv_list in focusable and frame.load_btn in focusable
+      and focusable.index(frame.load_btn) == focusable.index(frame.conv_list) + 1)
+check("the hint says how many are left out, and that new ones are archived",
+      "1 left out" in frame.conv_hint.GetValue()
+      and "new since" in frame.conv_hint.GetValue())
+
+# Untick a deleted account, as a person would (Space sends the event).
+frame.conv_list.Check(3, False)
+evt = wx.CommandEvent(wx.wxEVT_CHECKLISTBOX, frame.conv_list.GetId())
+evt.SetInt(3)
+frame._on_conv_tick(evt)
 check("the archive folder is filled in, never blank",
       frame.dir_field.GetValue().strip() != "")
 
@@ -114,6 +145,10 @@ check("a pause that is not a number falls back rather than breaking",
       saved["pause_between_messages"] == settings_mod.DEFAULTS[
           "pause_between_messages"])
 check("a negative size cap becomes no cap", saved["max_media_mb"] == 0)
+check("left-out conversations are saved by id, deleted accounts included",
+      saved["skip_ids"] == ["-1003", "444"])
+check("...and the old typed lists are gone once they've carried over",
+      saved["only_chats"] == [] and saved["skip_chats"] == [])
 check("...and the boxes are rewritten to what was actually stored",
       frame.pause_field.GetValue() == str(saved["pause_between_messages"]))
 check("the status says where the archive goes",

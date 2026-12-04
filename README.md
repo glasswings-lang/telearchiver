@@ -3,82 +3,116 @@
 Keep your own copy of your Telegram conversations, on your own disk, at a pace
 Telegram will tolerate.
 
-**Private, and unfinished.** Nothing here is released or supported. Whole
-correspondences pass through it, which is why it is private.
+It's a small Windows program with one window. Choose a folder, press Start,
+and it saves every conversation you're in: the messages, who sent them and
+when, and the files. Run it again later and it picks up only what's new.
+
+Built by a blind person, for screen reader users first: everything is
+reachable by keyboard, every control is labelled, and if NVDA is running it
+speaks progress as it goes.
+
+## Getting it running
+
+1. **Download** the latest release from the Releases page, unzip it anywhere,
+   and run `telearchiver.exe`.
+2. **Get your own API id and hash.** Sign in at my.telegram.org, choose API
+   development tools, and create an app. Any name and short name will do. The
+   page then shows an `api_id` (a number) and an `api_hash`. Put them in the
+   two boxes at the top of the window. Every person uses their own; never
+   share yours, and never use someone else's.
+   (The same page lists a "Test configuration" and a "Production
+   configuration". That's reference information. telearchiver uses ordinary
+   Telegram.)
+3. **Choose an archive folder** and press **Start archiving**. The first time,
+   it asks for your phone number and the code Telegram sends you, and your
+   two-step password if you have one. The password is never stored.
+
+To leave some conversations out, press **Load my conversations**. Your
+conversations appear in a list, one per line, read as their name and what
+they are ("Family, group"). Ticked means archived; untick any you don't want,
+with Space, then Save. Deleted accounts are in the list too, and two
+conversations with the same name show their ids so you can tell them apart.
+A conversation that's new since you last looked is archived by default, so
+nothing new is missed; it shows up in the list after the next run, to untick
+if you want.
+
+That's it. Press the same button to stop; nothing is lost, and the next run
+carries on from where this one stopped.
 
 ## Where things live, and why it matters
 
 Two places, and the split is the point.
 
-**The program's own state is in `~/.telearchiver`.** Settings, credentials,
-checkpoints, and the sign-in. None of that belongs in a synced folder.
+**The program's own state is in a `.telearchiver` folder in your home
+folder.** Settings, your API id and hash, how far each conversation has been
+read, and the sign-in. None of that belongs in a synced folder (so not in dropbox or something else in the cloud).
 
-The sign-in especially. A Telethon session file is a *logged-in session* —
-anyone holding it can read Telegram as you. The tool this replaces wrote it
-next to itself, in Dropbox, where it synced to the cloud and to every linked
-device. It was the single most sensitive file the program touched and the one
-least looked after.
+The sign-in especially. It's a *logged-in session*: anyone holding that file
+can read your Telegram as you. Some tools write it next to themselves, which
+often means a synced folder, where it travels to the cloud and every linked
+device. telearchiver never puts it anywhere near the archive.
 
-If you have one of those, **Import an existing sign-in** copies it here so it
-stops living in the synced folder. It copies rather than moves — taking away
-a working sign-in and then failing would be a poor trade — so delete the
-original yourself afterwards. You can also end the session outright from
-Telegram under Settings, then Devices.
+If you already have a Telethon session file from another tool, **Import an
+existing sign-in** copies it into the program's own folder. It copies rather
+than moves, so delete the original yourself afterwards. You can also end any
+session from Telegram, under Settings, then Devices.
 
-**The archive goes wherever you say.** It gets very large — 16GB of media in
-the one this replaces — and that is a real reason to put it on another drive
-or in a synced folder on purpose. Nothing else goes near it.
+**The archive goes wherever you say.** It can get very large, many gigabytes
+once files are included, so think about the drive. If you choose a synced
+folder (Dropbox, OneDrive), everything downloaded will be uploaded too. If you
+don't want the files, untick **Download files as well**, or set a size limit:
+a skipped file is still noted, with its size and why it was skipped.
 
 ## What it writes
 
-Per conversation:
+Each conversation gets its own folder inside your archive folder. The
+folder's name is the conversation's name, what kind it is, and its id, joined
+by underscores. For example:
 
-```
-<archive>/<Name>_<Type>_<id>/messages.jsonl   the record, one message a line
-<archive>/<Name>_<Type>_<id>/messages.txt     the same thing, readable
-<archive>/<Name>_<Type>_<id>/media/           files, named by message id
-```
+- a chat with a person called Sam Lee: `Sam Lee_User_123456789`
+- a group called Family: `Family_Group_-987654321`
+- a channel called Daily News: `Daily News_Channel_-1001234567890`
 
-The folder name ends in the conversation's id, and that is not decoration.
-Named by title alone, two chats called the same thing shared one file and
-accumulated into each other permanently, with nothing afterwards to say which
-line came from where.
+The id on the end is what keeps two chats with the same name apart, so they
+never end up mixed into one file.
 
-Every message is written **with its id**, which is what makes re-running safe.
-The checkpoint is then only an optimisation — lose it and you lose time, not
-correctness. Text logs without ids had it the other way round: a lost
-checkpoint meant a second copy of everything, indistinguishable from the first.
+Inside each folder:
 
-A file that is skipped — too large, or downloads switched off — is still
-written down as having been there, with its size and the reason. Never
-silently turned into the words "media message".
+- `messages.txt`: the conversation, readable, one message a line, like
+  `[2026-12-04 05:30] Sam Lee: see you tomorrow`.
+- `messages.jsonl`: the same messages as data, for programs. This is the
+  real record; the readable copy is rebuilt from it.
+- a `media` folder: the files people sent, named by the message they came
+  in, like `msg_4821.jpg`.
+
+Every message is written with its id, which is what makes running it again
+safe: anything already saved is skipped, never saved twice. A file that isn't
+downloaded is still written down as having been there, never silently turned
+into the words "media message".
 
 ## Pace
 
-There are limits and Telegram does not publish them. Reading years of history
-as fast as possible gets you stopped.
+Telegram has limits and doesn't publish them. Reading years of history as
+fast as possible gets you stopped.
 
-So: a pause between messages, a longer one between downloads, both settings.
-The window says roughly how long a thousand messages will take, because
-"0.05 seconds" is an abstraction and "about a minute per thousand" is a
-decision.
+So there's a pause between messages and a longer one between downloads, both
+adjustable, and the window says roughly how long a thousand messages will
+take. When Telegram does say slow down, telearchiver says so, waits, and
+carries on from where it was. A wait longer than ten minutes stops the run
+instead, and says so; starting again later picks up where it stopped.
 
-When Telegram does say slow down, it is **announced and waited out**, and the
-walk resumes from where it stopped rather than starting over. Telethon sleeps
-through short waits silently by default, which is why the old tool appeared to
-hang mid-archive with nothing on screen. `flood_sleep_threshold=0` here, so
-nothing is ever silent. A wait longer than ten minutes stops the run instead,
-and says so — that is not a pause any more.
+## Running from source
 
-## Running it
+You need Python 3.10 or newer, then:
 
 ```
+pip install telethon wxPython
 python telearchiver.pyw
 ```
 
-You need an API id and hash from my.telegram.org, under API development tools.
-Those two cannot read anything on their own; they identify the program, not
-you.
+`.pyw` runs without a console window, so errors also have nowhere to go. Any
+problem during a run is said in the window's Status box; to see everything,
+run `python telearchiver.pyw` from a terminal.
 
 ## Tests
 
@@ -86,15 +120,22 @@ you.
 python tests/run_all.py
 ```
 
-Plain Python, no pytest. Telegram is faked — a real account is somebody's whole
-correspondence and a rate limit a test suite would spend. The window test runs
-on an isolated desktop, where it cannot take the foreground and drag a screen
-reader into itself.
+Plain Python, no pytest. Telegram is faked: a real account is somebody's whole
+correspondence, and a test suite would spend its rate limit. Window tests run
+on an isolated desktop, where they can't take the foreground and drag a screen
+reader into them.
 
-## Keeping real names out
+## For contributors: keeping real names out
 
 `git commit` is guarded: `hooks/pre-commit` refuses staged content carrying a
 string from a private list, and `hooks/commit-msg` refuses a commit message
 that does. Turn them on with `git config core.hooksPath hooks`, and copy
 `docs/forbidden-strings.example.txt` to `docs/private/forbidden-strings.txt`.
 Neither prints what it found.
+
+## Licence
+
+CC0: no rights reserved. Do what you like with it. The ready-made program
+bundles other people's work under their own licences (Telethon, wxPython,
+Python, and NVDA's controller client); those are in the `licenses` folder
+that comes with it.

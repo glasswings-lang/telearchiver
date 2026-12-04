@@ -26,24 +26,11 @@ import threading
 
 import wx
 
+import conversations as conv_list
 import settings as settings_mod
 import speech
 import ta_paths
-
-
-def parse_list(text):
-    """One name per line, commas or newlines, blanks dropped."""
-    out, seen = [], set()
-    for chunk in (text or "").replace(",", "\n").split("\n"):
-        chunk = chunk.strip()
-        if chunk and chunk.casefold() not in seen:
-            seen.add(chunk.casefold())
-            out.append(chunk)
-    return out
-
-
-def format_list(items):
-    return "\n".join(str(i) for i in (items or []))
+from ticklist import TickList
 
 
 def describe_pace(values):
@@ -171,31 +158,25 @@ class SettingsFrame(wx.Frame):
             "as having been there, with its size and the reason — never "
             "silently turned into the words 'media message'.")
 
-        only_lbl = wx.StaticText(panel, label="&Only these conversations:")
-        outer.Add(only_lbl, flag=wx.LEFT | wx.RIGHT | wx.TOP, border=8)
-        self.only_field = wx.TextCtrl(panel, style=wx.TE_MULTILINE)
-        self.only_field.SetMinSize((-1, 60))
-        self.only_field.SetValue(format_list(self._values.get("only_chats")))
-        outer.Add(self.only_field, flag=wx.EXPAND | wx.LEFT | wx.RIGHT,
+        # Which conversations (4 Dec 2026): a list of the real ones to tick,
+        # in place of two boxes of typed names. Ticked means archived.
+        conv_lbl = wx.StaticText(
+            panel, label="Con&versations to archive (Space ticks or unticks):")
+        outer.Add(conv_lbl, flag=wx.LEFT | wx.RIGHT | wx.TOP, border=8)
+        self.conv_list = TickList(panel, "Conversations")
+        self.conv_list.SetMinSize((-1, 160))
+        self.conv_list.Bind(wx.EVT_CHECKLISTBOX, self._on_conv_tick)
+        outer.Add(self.conv_list, flag=wx.EXPAND | wx.LEFT | wx.RIGHT,
                   border=8)
-        outer.Add(self._hint(
-            panel,
-            "One name per line, and part of a name is enough. Leave it empty "
-            "to archive everything.",
-            name="Only these hint"), flag=wx.EXPAND | wx.ALL, border=8)
-
-        skip_lbl = wx.StaticText(panel, label="Skip these con&versations:")
-        outer.Add(skip_lbl, flag=wx.LEFT | wx.RIGHT | wx.TOP, border=8)
-        self.skip_field = wx.TextCtrl(panel, style=wx.TE_MULTILINE)
-        self.skip_field.SetMinSize((-1, 60))
-        self.skip_field.SetValue(format_list(self._values.get("skip_chats")))
-        outer.Add(self.skip_field, flag=wx.EXPAND | wx.LEFT | wx.RIGHT,
-                  border=8)
-        outer.Add(self._hint(
-            panel, "Ignored when the box above has anything in it, because "
-                   "an explicit list is a stronger statement than an "
-                   "exclusion.",
-            name="Skip these hint"), flag=wx.EXPAND | wx.ALL, border=8)
+        self.load_btn = wx.Button(panel, label="L&oad my conversations")
+        self.load_btn.Bind(wx.EVT_BUTTON, self._on_load_list)
+        outer.Add(self.load_btn, flag=wx.LEFT | wx.RIGHT | wx.TOP, border=8)
+        self.conv_hint = self._hint(
+            panel, "", name="Conversations hint", height=64)
+        outer.Add(self.conv_hint, flag=wx.EXPAND | wx.ALL, border=8)
+        self._rows = []
+        self._skip = set(str(k) for k in (self._values.get("skip_ids") or []))
+        self._fill_conversations(conv_list.load_list())
 
         btn_row = wx.BoxSizer(wx.HORIZONTAL)
         save_btn = wx.Button(panel, label="&Save")
@@ -269,6 +250,81 @@ class SettingsFrame(wx.Frame):
 
     # --- handlers --------------------------------------------------------
 
+    # --- the conversation list --------------------------------------------
+
+    def _fill_conversations(self, rows):
+        """Show these conversations, ticked unless left out. The old typed
+        lists, if any, become unticked lines the first time."""
+        if rows and (self._values.get("only_chats")
+                     or self._values.get("skip_chats")):
+            self._skip = set(conv_list.carry_over(
+                rows, dict(self._values, skip_ids=sorted(self._skip))))
+        self._rows = list(rows)
+        self.conv_list.Set(conv_list.labels(self._rows))
+        for i, r in enumerate(self._rows):
+            self.conv_list.Check(i, r["key"] not in self._skip)
+        if self._rows:
+            left = sum(1 for r in self._rows if r["key"] in self._skip)
+            self.conv_hint.SetValue(
+                "%d conversations; %d left out. Ticked ones are archived. "
+                "A conversation that's new since this list was loaded is "
+                "archived too, so nothing new is missed; it appears here "
+                "after the next run or Load, to untick if you want."
+                % (len(self._rows), left))
+        else:
+            self.conv_hint.SetValue(
+                "No list yet. Press Load my conversations to fetch it from "
+                "Telegram (it signs in first if it needs to). Until then, "
+                "every conversation is archived.")
+
+    def _on_conv_tick(self, event):
+        i = event.GetInt()
+        if not 0 <= i < len(self._rows):
+            return
+        key = self._rows[i]["key"]
+        if self.conv_list.IsChecked(i):
+            self._skip.discard(key)
+        else:
+            self._skip.add(key)
+
+    def _on_load_list(self, _event):
+        if self._run is not None:
+            self._say("A run is going. The list refreshes itself when it "
+                      "finishes.")
+            return
+        self._values = settings_mod.save(self._gather())
+        api_id = self.id_field.GetValue().strip()
+        api_hash = self.hash_field.GetValue().strip()
+        if api_id or api_hash:
+            settings_mod.save_credentials(api_id, api_hash)
+        if not all(settings_mod.load_credentials()):
+            self._say("No API id and hash yet. They come from my.telegram.org, "
+                      "under API development tools.")
+            return
+        self._say("Asking Telegram for your conversations...")
+        self._thread = threading.Thread(target=self._list_work, daemon=True)
+        self._thread.start()
+
+    def _list_work(self):
+        import telegram_api as tg
+
+        async def job(client):
+            dialogs = await client.get_dialogs()
+            return [conv_list.row(tg.peer_key(d.entity),
+                                  tg.entity_title(d.entity),
+                                  tg.entity_kind(d.entity)) for d in dialogs]
+        result = self._with_client(job)
+        if isinstance(result, list):
+            try:
+                conv_list.save_list(result)
+            except OSError:
+                pass
+            wx.CallAfter(self._fill_conversations, result)
+            self._say("Found %d conversations. Untick any you don't want "
+                      "archived, then Save." % len(result))
+        elif result:
+            self._say(result)
+
     def _on_browse(self, _event):
         dlg = wx.DirDialog(self, "Where should the archive be kept?",
                            defaultPath=self.dir_field.GetValue() or "")
@@ -285,8 +341,11 @@ class SettingsFrame(wx.Frame):
         values["pause_between_media"] = self.media_pause_field.GetValue().strip()
         values["download_media"] = bool(self.media_box.GetValue())
         values["max_media_mb"] = self.cap_field.GetValue().strip()
-        values["only_chats"] = parse_list(self.only_field.GetValue())
-        values["skip_chats"] = parse_list(self.skip_field.GetValue())
+        values["skip_ids"] = sorted(self._skip)
+        if self._rows:
+            # The typed lists have become unticked lines; they can go.
+            values["only_chats"] = []
+            values["skip_chats"] = []
         return values
 
     def _on_save(self, _event):
@@ -366,24 +425,32 @@ class SettingsFrame(wx.Frame):
         self._thread.start()
 
     def _work(self):
-        """The run, on its own thread.
+        """The run, on its own thread."""
+        async def job(client):
+            return await self._run.go(client)
+        summary = self._with_client(job)
+        if summary:
+            self._say(summary)
+        self._finished()
+
+    def _with_client(self, job):
+        """Connect, sign in if needed, run `job(client)`, disconnect.
+        Returns what the job returned, or a sentence saying what stopped it.
 
         The Telegram client is made INSIDE the event loop that uses it, and
         disconnected in that same loop. Made outside one, on a worker thread,
         Telethon 1.38 on Python 3.12 raises "There is no current event loop"
         at once (4 Dec 2026): the thread died before connecting, the window
-        has no console to show it, and the run looked as if it had started
-        and done nothing. Every failure is now said out loud.
+        has no console to show it, and a run looked as if it had started and
+        done nothing. Every failure is now said.
         """
         import asyncio
         stored_id, stored_hash = settings_mod.load_credentials()
         try:
             api_id = int(stored_id)
         except (TypeError, ValueError):
-            self._say("The API id has to be a number. Check it against "
-                      "my.telegram.org.")
-            self._finished()
-            return
+            return ("The API id has to be a number. Check it against "
+                    "my.telegram.org.")
 
         async def go():
             from telethon import TelegramClient
@@ -400,8 +467,8 @@ class SettingsFrame(wx.Frame):
                               "asked.")
                     ok = await self._sign_in(client)
                     if not ok:
-                        return "Not signed in, so nothing was archived."
-                return await self._run.go(client)
+                        return "Not signed in, so nothing was done."
+                return await job(client)
             finally:
                 try:
                     await client.disconnect()
@@ -409,17 +476,15 @@ class SettingsFrame(wx.Frame):
                     pass
 
         try:
-            summary = asyncio.run(go())
-            if summary:
-                self._say(summary)
+            return asyncio.run(go())
         except Exception as e:
-            self._say("Stopped: %s" % e)
-        finally:
-            self._finished()
+            return "Stopped: %s" % e
 
     def _finished(self):
         self._run = None
         wx.CallAfter(self.start_btn.SetLabel, "Start &archiving")
+        # The run refreshed the list of conversations; show it.
+        wx.CallAfter(self._fill_conversations, conv_list.load_list())
 
     async def _sign_in(self, client):
         """Phone, code, and a password if there is one. Asked on the UI

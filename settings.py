@@ -33,7 +33,11 @@ DEFAULTS = {
     "download_media": True,
     # Media above this is recorded but not downloaded. 0 means no limit.
     "max_media_mb": 0,
-    # Which conversations to archive. Empty means all of them.
+    # Conversations left out, by unique id (conversations.py). Everything
+    # else is archived, including conversations new since the list was seen.
+    "skip_ids": [],
+    # The old typed name lists, from before the window listed conversations.
+    # Still honoured, and turned into skip_ids once the list is known.
     "only_chats": [],
     "skip_chats": [],
     # Behaviour
@@ -100,6 +104,7 @@ def save(values):
         merged["max_media_mb"] = 0
     merged["only_chats"] = _clean_list(merged.get("only_chats"))
     merged["skip_chats"] = _clean_list(merged.get("skip_chats"))
+    merged["skip_ids"] = _clean_list(merged.get("skip_ids"))
     _atomic_write_json(ta_paths.config_file(), merged)
     return merged
 
@@ -144,16 +149,23 @@ def archive_dir(values=None):
 
 
 def wanted(name, values=None):
-    """Whether a conversation should be archived at all.
+    """Whether a conversation should be archived, by its typed name alone.
 
-    `only_chats` wins when it is set, because an explicit list is a stronger
-    statement than an exclusion. Matching is case-insensitive substring, so a
-    fragment of a title is enough and nobody has to type it exactly.
+    The old rule, for the typed lists from before the window listed
+    conversations; the archive pass uses conversations.wanted, which goes
+    by id first.
+
+    Both lists apply: `only_chats`, when it has anything, narrows to those;
+    `skip_chats` then takes out any that match it. (Until 4 Dec 2026 the
+    skip list was silently ignored whenever the only list had anything in
+    it; nothing said so but a hint, and nothing tested either list.)
+    Matching is case-insensitive substring, so a fragment of a title is
+    enough and nobody has to type it exactly.
     """
     values = values if values is not None else load()
     low = (name or "").casefold()
-    only = [x.casefold() for x in (values.get("only_chats") or [])]
-    skip = [x.casefold() for x in (values.get("skip_chats") or [])]
-    if only:
-        return any(x in low for x in only)
+    only = [x.casefold() for x in (values.get("only_chats") or []) if x.strip()]
+    skip = [x.casefold() for x in (values.get("skip_chats") or []) if x.strip()]
+    if only and not any(x in low for x in only):
+        return False
     return not any(x in low for x in skip)
