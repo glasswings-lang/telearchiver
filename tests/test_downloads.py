@@ -129,15 +129,38 @@ check("...and the second try is saved", media.get("saved_as") == "msg_42.mp4",
       media)
 
 media, said, client, conv = go(["stall", "stall"], BIG)
-check("stalling twice gives up on that file, out loud",
-      any("stalled again" in s for s in said), said)
-check("...writes it down as stopped partway",
-      "stopped partway" in (media.get("not_saved") or ""), media)
+check("stalling twice is said out loud, and the archive carries on",
+      any("stalled again" in s and "owed" in s for s in said), said)
+check("...the file is kept as owed, never dropped",
+      media.get("owed") is True
+      and "not downloaded yet" in (media.get("not_saved") or "")
+      and "next run tries it again" in media["not_saved"], media)
 check("...and leaves no partial file behind",
       list(conv.media_dir.glob("msg_42*")) == [])
 check("...and it shows in the readable copy with that reason",
-      "stopped partway" in archive_mod.as_line(
+      "next run tries it again" in archive_mod.as_line(
           {"date": None, "sender_name": "Sam", "text": "", "media": media}))
+
+
+def go_stop(script):
+    said = []
+    run = fetcher.Run({"pause_between_media": 0, "on_stall": "stop"},
+                      on_status=said.append, nap=lambda s: asyncio.sleep(0))
+    run.stall_seconds = 0.3
+    run.check_every = 0.05
+    conv = archive_mod.Conversation(tempfile.mkdtemp(), "Family", "Group", "-5")
+    try:
+        asyncio.run(run._media_for(Client(script), Msg(42, BIG), conv,
+                                   "Family", True, 0, 0))
+        return False, said, run
+    except fetcher.HaltForDecision:
+        return True, said, run
+
+
+halted, said, run = go_stop(["stall", "stall"])
+check("with 'stop the run there' chosen, two stalls stop the run",
+      halted and any("stops here, as you chose" in s for s in said), said)
+check("...and the summary says why", run.halted and "as you chose" in run.summary())
 
 # Stopping mid-file is answered, instead of waiting for the file.
 said = []

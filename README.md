@@ -39,6 +39,26 @@ if you want.
 That's it. Press the same button to stop; nothing is lost, and the next run
 carries on from where this one stopped.
 
+## While it runs
+
+- **Everything it says is kept in the Status box,** newest at the top, each
+  line with its time. NVDA stops speaking when you press a key, so anything
+  you missed is there to read back. It keeps the last 500 lines.
+- **Counts are always messages saved:** "Family, group: 9,214 messages
+  already saved; looking for new ones", then "Family: 1,000 messages saved
+  this run".
+- **It's never quiet for long.** If 30 seconds pass with nothing said, it
+  says what it's doing right now, for example "Still on Family: 9,214
+  messages so far this run, now downloading a video, 300 MB."
+- **Big files are announced,** 10 MB and up, with progress at a quarter,
+  half and three quarters.
+- **No file is given up on without you choosing.** A file that fails is
+  kept as owed, and every run tries owed files again first. A file that
+  gets nothing for two minutes is tried once more; if it stalls again, it
+  does what you chose under **When a file keeps stalling**: carry on and
+  come back to it next run (the default), or stop the run there so you can
+  decide, with everything before it saved.
+
 ## Where things live, and why it matters
 
 Two places, and the split is the point.
@@ -61,7 +81,7 @@ session from Telegram, under Settings, then Devices.
 once files are included, so think about the drive. If you choose a synced
 folder (Dropbox, OneDrive), everything downloaded will be uploaded too. If you
 don't want the files, untick **Download files as well**, or set a size limit:
-a skipped file is still noted, with its size and why it was skipped.
+a file skipped that way is still noted, with its size and the reason.
 
 ## What it writes
 

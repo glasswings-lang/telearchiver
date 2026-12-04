@@ -158,6 +158,27 @@ class SettingsFrame(wx.Frame):
             "as having been there, with its size and the reason — never "
             "silently turned into the words 'media message'.")
 
+        # What happens when a file keeps stalling (4 Dec 2026): the person's
+        # choice, never the program's. Nothing is given up on for good.
+        stall_lbl = wx.StaticText(panel, label="&When a file keeps stalling:")
+        outer.Add(stall_lbl, flag=wx.LEFT | wx.RIGHT | wx.TOP, border=8)
+        self.stall_choice = wx.Choice(panel, choices=[
+            "Come back to it next run, and carry on",
+            "Stop the run there, so I can decide"])
+        self.stall_choice.SetSelection(
+            1 if self._values.get("on_stall") == "stop" else 0)
+        outer.Add(self.stall_choice, flag=wx.LEFT | wx.RIGHT, border=8)
+        outer.Add(self._hint(
+            panel,
+            "A file that gets nothing for two minutes is tried once more. If "
+            "it stalls again: either the archive carries on and that file is "
+            "kept as owed, tried again at the start of the next run; or the "
+            "run stops there, with everything before it saved, and starts "
+            "from that file next time. Files that fail for any other reason "
+            "are kept as owed too. Nothing is dropped for good.",
+            name="When a file keeps stalling hint", height=80),
+            flag=wx.EXPAND | wx.ALL, border=8)
+
         # Which conversations (4 Dec 2026): a list of the real ones to tick,
         # in place of two boxes of typed names. Ticked means archived.
         conv_lbl = wx.StaticText(
@@ -192,12 +213,13 @@ class SettingsFrame(wx.Frame):
         btn_row.Add(close_btn)
         outer.Add(btn_row, flag=wx.ALL, border=8)
 
-        status_lbl = wx.StaticText(panel, label="Stat&us:")
+        status_lbl = wx.StaticText(
+            panel, label="Stat&us, newest first:")
         outer.Add(status_lbl, flag=wx.LEFT | wx.RIGHT, border=8)
         self.status = wx.TextCtrl(
-            panel, value="Ready.",
+            panel, value="",
             style=wx.TE_READONLY | wx.TE_MULTILINE | wx.TE_WORDWRAP)
-        self.status.SetMinSize((-1, 96))
+        self.status.SetMinSize((-1, 160))
         outer.Add(self.status, flag=wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM,
                   border=8)
 
@@ -242,11 +264,26 @@ class SettingsFrame(wx.Frame):
         when the handler returns.
         """
         if wx.IsMainThread():
-            self.status.SetValue(text)
+            self._add_status_line(text)
         else:
-            wx.CallAfter(self.status.SetValue, text)
+            wx.CallAfter(self._add_status_line, text)
         if speak and self._values.get("speak_status", True):
             speech.speak(text)
+
+    STATUS_KEEP = 500
+
+    def _add_status_line(self, text):
+        """The Status box keeps what was said, newest first, each with its
+        time (4 Dec 2026): NVDA stops speaking at a keypress, so a line said
+        while the person was typing was lost, and the box only ever held the
+        latest one. Now it's all there to read back. The last 500 lines."""
+        import time
+        lines = getattr(self, "_status_lines", [])
+        lines.insert(0, "%s  %s" % (time.strftime("%H:%M"), text))
+        del lines[self.STATUS_KEEP:]
+        self._status_lines = lines
+        self.status.SetValue(chr(10).join(lines))
+        self.status.SetInsertionPoint(0)
 
     # --- handlers --------------------------------------------------------
 
@@ -341,6 +378,8 @@ class SettingsFrame(wx.Frame):
         values["pause_between_media"] = self.media_pause_field.GetValue().strip()
         values["download_media"] = bool(self.media_box.GetValue())
         values["max_media_mb"] = self.cap_field.GetValue().strip()
+        values["on_stall"] = ("stop" if self.stall_choice.GetSelection() == 1
+                              else "later")
         values["skip_ids"] = sorted(self._skip)
         if self._rows:
             # The typed lists have become unticked lines; they can go.

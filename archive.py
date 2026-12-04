@@ -149,6 +149,35 @@ class Conversation:
                     continue
         return out
 
+    def update_media(self, updates):
+        """Replace the media note on these messages ({id: media}), e.g. when
+        a file that was owed has now come. Rewritten whole through a temp
+        file, so an interruption leaves the old record, never half of one."""
+        if not updates or not self.jsonl_path.exists():
+            return 0
+        changed = 0
+        tmp = self.jsonl_path.with_suffix(".jsonl.tmp")
+        with open(self.jsonl_path, "r", encoding="utf-8",
+                  errors="replace") as src, open(tmp, "w",
+                                                 encoding="utf-8") as out:
+            for line in src:
+                stripped = line.strip()
+                if stripped:
+                    try:
+                        msg = json.loads(stripped)
+                    except Exception:
+                        out.write(line)
+                        continue
+                    mid = msg.get("id")
+                    if mid is not None and int(mid) in updates:
+                        msg["media"] = updates[int(mid)]
+                        changed += 1
+                        out.write(json.dumps(msg, ensure_ascii=False) + "\n")
+                        continue
+                out.write(line)
+        os.replace(tmp, self.jsonl_path)
+        return changed
+
     def rebuild_text(self):
         """Rewrite the readable copy from the record.
 

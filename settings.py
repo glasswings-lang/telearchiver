@@ -40,6 +40,10 @@ DEFAULTS = {
     # Still honoured, and turned into skip_ids once the list is known.
     "only_chats": [],
     "skip_chats": [],
+    # When a file stalls twice: "later" keeps it as owed and carries on (the
+    # next run tries it again); "stop" ends the run there so the person can
+    # decide. Nothing is ever given up on without the person choosing it.
+    "on_stall": "later",
     # Behaviour
     "write_text": True,
     "speak_status": True,
@@ -105,6 +109,8 @@ def save(values):
     merged["only_chats"] = _clean_list(merged.get("only_chats"))
     merged["skip_chats"] = _clean_list(merged.get("skip_chats"))
     merged["skip_ids"] = _clean_list(merged.get("skip_ids"))
+    if merged.get("on_stall") not in ("later", "stop"):
+        merged["on_stall"] = "later"
     _atomic_write_json(ta_paths.config_file(), merged)
     return merged
 

@@ -180,6 +180,19 @@ check("a small pause is described in seconds per thousand",
 check("a large one is described in minutes",
       "minutes" in sw.describe_pace({"pause_between_messages": 1.0}))
 
+# --- the Status box keeps what was said, newest first ---------------------
+frame._say("first line", speak=False)
+frame._say("second line", speak=False)
+st = frame.status.GetValue().split(chr(10))
+check("the Status box keeps earlier lines, newest at the top",
+      st[0].endswith("second line") and st[1].endswith("first line"))
+check("...each with its time", st[0][:2].isdigit() and st[0][2] == ":")
+check("...and the cursor starts on the newest", frame.status.GetInsertionPoint() == 0)
+for i in range(600):
+    frame._add_status_line("line %d" % i)
+check("...keeping the last 500, so it can't grow for ever",
+      len(frame.status.GetValue().split(chr(10))) == 500)
+
 frame.Destroy()
 
 if _fails:

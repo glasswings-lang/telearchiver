@@ -33,6 +33,16 @@ class DownloadStalled(Exception):
     """No bytes arrived for STALL_SECONDS."""
 
 
+class HaltForDecision(tg.Stopped):
+    """A file stalled twice and the person chose to stop the run there, so
+    they can decide. The message it came in is NOT saved yet, so the next
+    run starts from that same file."""
+
+    def __init__(self, text):
+        super().__init__(text)
+        self.text = text
+
+
 def size_words(n):
     mb = n / (1024 * 1024)
     if mb >= 1024:
@@ -45,8 +55,15 @@ class Run:
 
     def __init__(self, values=None, on_status=None, nap=None):
         self.values = values if values is not None else settings_mod.load()
-        self.on_status = on_status or (lambda _t: None)
+        self._report = on_status or (lambda _t: None)
         self._stop = False
+        # What it's doing right now, for "Still on ..." after a quiet spell
+        # (4 Dec 2026: a run went quiet for ages and nobody could tell
+        # whether it was working).
+        self.now_doing = None
+        self.quiet_seconds = 30.0
+        self.quiet_check = 5.0
+        self._last_said = 0.0
         self.pacer = tg.Pacer(on_status=self.on_status, nap=nap,
                               should_stop=lambda: self._stop)
         self.saved = 0
@@ -56,9 +73,44 @@ class Run:
         # checked. Settable so tests don't wait two real minutes.
         self.stall_seconds = STALL_SECONDS
         self.check_every = 5.0
+        # Files that didn't come this run: kept as owed, tried again next run.
+        self.still_owed = 0
+        self.halted = None
 
     def stop(self):
         self._stop = True
+
+    def on_status(self, text):
+        """Every progress line goes through here, so the quiet-spell check
+        knows when something was last said."""
+        try:
+            self._last_said = asyncio.get_running_loop().time()
+        except RuntimeError:
+            pass
+        self._report(text)
+
+    def _doing(self, title=None, saved=None, what=None):
+        d = self.now_doing or {}
+        if title is not None:
+            d["title"] = title
+        if saved is not None:
+            d["saved"] = saved
+        if what is not None:
+            d["what"] = what
+        self.now_doing = d
+
+    async def _say_when_quiet(self):
+        """If nothing has been said for quiet_seconds, say what's happening."""
+        loop = asyncio.get_running_loop()
+        self._last_said = loop.time()
+        while True:
+            await asyncio.sleep(self.quiet_check)
+            d = self.now_doing
+            if d and loop.time() - self._last_said >= self.quiet_seconds:
+                self.on_status("Still on %s: %s message%s so far this run, now %s."
+                               % (d.get("title", "?"), "{:,}".format(d.get("saved", 0)),
+                                  "" if d.get("saved", 0) == 1 else "s",
+                                  d.get("what", "working")))
 
     # --- one conversation -------------------------------------------------
 
@@ -70,8 +122,16 @@ class Run:
 
         from_id = resume.resume_point(checkpoints.get(key),
                                       conv.highest_id())
-        self.on_status("%s (%s): looking for anything after message %d."
-                       % (title, kind, from_id))
+        before = len(conv.known_ids())
+        kind_word = conv_list.KIND_WORDS.get(kind, "chat")
+        if before:
+            self.on_status("%s, %s: %s message%s already saved; looking for "
+                           "new ones." % (title, kind_word, "{:,}".format(before),
+                                          "" if before == 1 else "s"))
+        else:
+            self.on_status("%s, %s: nothing saved yet; starting from the "
+                           "beginning." % (title, kind_word))
+        self._doing(title=title, saved=0, what="reading the next message")
 
         pause_msg = float(self.values.get("pause_between_messages") or 0)
         pause_media = float(self.values.get("pause_between_media") or 0)
@@ -81,6 +141,10 @@ class Run:
         added = 0
         media_here = 0
         highest = from_id
+
+        if want_media:
+            media_here += await self._retry_owed(client, entity, conv, title,
+                                                 cap_mb, pause_media)
 
         # An outer loop, because a flood-wait almost always arrives DURING
         # the iteration rather than when it is set up -- and an async
@@ -97,20 +161,38 @@ class Run:
                         entity, min_id=highest, reverse=True):
                     if self._stop:
                         raise tg.Stopped()
+                    self._doing(saved=added + len(batch),
+                                what="reading the next message")
                     sender_name = await self._sender_name(client, message)
-                    media = await self._media_for(client, message, conv,
-                                                  title, want_media, cap_mb,
-                                                  pause_media)
+                    try:
+                        media = await self._media_for(client, message, conv,
+                                                      title, want_media,
+                                                      cap_mb, pause_media)
+                    except HaltForDecision:
+                        # Everything before this message is kept; this one
+                        # isn't, so the next run starts from this file.
+                        if batch:
+                            added += self._flush(conv, batch, checkpoints,
+                                                 key, highest)
+                            batch = []
+                        if added and self.values.get("write_text", True):
+                            conv.rebuild_text()
+                        self.saved += added
+                        self.media_saved += media_here
+                        raise
                     if media and media.get("saved_as"):
                         media_here += 1
                     batch.append(tg.to_dict(message, sender_name, media))
+                    self._doing(saved=added + len(batch),
+                                what="reading the next message")
                     highest = max(highest,
                                   int(getattr(message, "id", 0) or 0))
                     if len(batch) >= 100:
                         added += self._flush(conv, batch, checkpoints, key,
                                              highest)
                         batch = []
-                        self.on_status("%s: %d saved so far." % (title, added))
+                        self.on_status("%s: %s messages saved this run."
+                                       % (title, "{:,}".format(added)))
                     await self.pacer.pause(pause_msg)
             except FloodWaitError as e:
                 # Save what we have before waiting. A pause is not a reason
@@ -177,9 +259,55 @@ class Run:
         if saved:
             media["saved_as"] = saved
         else:
-            media["not_saved"] = why or "download failed"
+            # Never given up on (4 Dec 2026): it's owed, and every run tries
+            # owed files again before anything new.
+            media["not_saved"] = ("not downloaded yet: %s; the next run "
+                                  "tries it again" % (why or "download failed"))
+            media["owed"] = True
+            self.still_owed += 1
         await self.pacer.pause(pause_media)
         return media
+
+    async def _retry_owed(self, client, entity, conv, title, cap_mb,
+                          pause_media):
+        """Try again every file this conversation still owes. Returns how
+        many came this time."""
+        owed = [m for m in conv.read_all()
+                if isinstance(m.get("media"), dict) and m["media"].get("owed")]
+        if not owed:
+            return 0
+        self.on_status("%s: trying %d file%s again that didn't come before."
+                       % (title, len(owed), "" if len(owed) == 1 else "s"))
+        ids = [int(m["id"]) for m in owed]
+        found = await self.pacer.run(
+            lambda: client.get_messages(entity, ids=ids),
+            "fetching files owed from %s" % title)
+        by_id = {int(getattr(m, "id", 0) or 0): m for m in (found or []) if m}
+        updates, came = {}, 0
+        for record in owed:
+            mid = int(record["id"])
+            message = by_id.get(mid)
+            if message is None:
+                media = dict(record["media"])
+                media.pop("owed", None)
+                media["not_saved"] = ("the message is gone from Telegram, so "
+                                      "its file can't be fetched")
+                updates[mid] = media
+                continue
+            media = await self._media_for(client, message, conv, title, True,
+                                          cap_mb, pause_media)
+            if media and media.get("saved_as"):
+                came += 1
+            if media:
+                updates[mid] = media
+        if updates:
+            conv.update_media(updates)
+            if self.values.get("write_text", True):
+                conv.rebuild_text()
+        if came:
+            self.on_status("%s: %d owed file%s came this time."
+                           % (title, came, "" if came == 1 else "s"))
+        return came
 
     def _flush(self, conv, batch, checkpoints, key, highest):
         added, _skipped = conv.add(batch)
@@ -212,6 +340,9 @@ class Run:
         """
         name = "msg_%s" % getattr(message, "id", "unknown")
         big = bool(size and size >= BIG_FILE_BYTES)
+        article = "an" if kind[:1] in "aeiou" else "a"
+        self._doing(what="downloading %s %s%s" % (
+            article, kind, (", %s" % size_words(size)) if size else ""))
         if big:
             self.on_status("Downloading a %s %s from %s. Progress follows."
                            % (size_words(size), kind, title))
@@ -232,11 +363,18 @@ class Run:
                         "minute%s. Trying it once more."
                         % (kind, title, minutes, "" if minutes == 1 else "s"))
                     continue
+                if self.values.get("on_stall") == "stop":
+                    text = ("A %s from %s stalled twice, so the run stops "
+                            "here, as you chose, for you to decide. Everything "
+                            "before it is saved, and the next run starts from "
+                            "this file." % (kind, title))
+                    self.on_status(text)
+                    self.halted = text
+                    raise HaltForDecision(text)
                 self.on_status(
-                    "It stalled again, so that %s is written down as stopped "
-                    "partway, and the archive carries on." % kind)
-                return None, ("download stopped partway (no progress for %d "
-                              "minute%s, twice)"
+                    "It stalled again. That %s is kept as owed and tried again "
+                    "next run, and the archive carries on." % kind)
+                return None, ("it stalled twice (no progress for %d minute%s)"
                               % (minutes, "" if minutes == 1 else "s"))
             except Exception as e:
                 self.on_status("A file from %s could not be downloaded: %s"
@@ -300,6 +438,17 @@ class Run:
     # --- the whole run ----------------------------------------------------
 
     async def go(self, client):
+        quiet = asyncio.ensure_future(self._say_when_quiet())
+        try:
+            return await self._go(client)
+        finally:
+            quiet.cancel()
+            try:
+                await quiet
+            except BaseException:
+                pass
+
+    async def _go(self, client):
         root = settings_mod.archive_dir(self.values)
         checkpoints = archive_mod.Checkpoints(ta_paths.checkpoint_file())
         self.on_status("Asking Telegram what conversations there are...")
@@ -325,6 +474,8 @@ class Run:
             try:
                 await self.one_conversation(client, dialog.entity,
                                             checkpoints, root)
+            except HaltForDecision:
+                break
             except tg.Stopped:
                 break
             except Exception as e:
@@ -349,7 +500,14 @@ class Run:
                         % (self.pacer.waits,
                            "" if self.pacer.waits == 1 else "s",
                            round(self.pacer.seconds_waited)))
-        if self._stop:
+        if self.still_owed:
+            bits.append("%d file%s didn't come this time; the next run tries "
+                        "%s again." % (self.still_owed,
+                                       "" if self.still_owed == 1 else "s",
+                                       "it" if self.still_owed == 1 else "them"))
+        if self.halted:
+            bits.append(self.halted)
+        elif self._stop:
             bits.append("Stopped early, at your request. Nothing is lost.")
         return " ".join(bits)
 
