@@ -52,6 +52,10 @@ carries on from where this one stopped.
   messages so far this run, now downloading a video, 300 MB."
 - **Big files are announced,** 10 MB and up, with progress at a quarter,
   half and three quarters.
+- **Links:** when someone posts a link, Telegram adds a preview, and some
+  previews carry the whole file the link points to. The preview's picture is
+  saved; the linked file is only fetched if you tick **Download files that
+  links point to**, and is otherwise written down with its size.
 - **No file is given up on without you choosing.** A file that fails is
   kept as owed, and every run tries owed files again first. A file that
   gets nothing for two minutes is tried once more; if it stalls again, it

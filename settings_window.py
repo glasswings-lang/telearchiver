@@ -151,6 +151,21 @@ class SettingsFrame(wx.Frame):
         self.media_box.SetValue(bool(self._values.get("download_media", True)))
         outer.Add(self.media_box, flag=wx.ALL, border=8)
 
+        self.linked_box = wx.CheckBox(
+            panel, label="Download files that links poin&t to")
+        self.linked_box.SetValue(
+            bool(self._values.get("download_linked_files", False)))
+        outer.Add(self.linked_box, flag=wx.LEFT | wx.RIGHT, border=8)
+        outer.Add(self._hint(
+            panel,
+            "When someone posts a link, Telegram adds a preview, and some "
+            "previews carry the whole file the link points to, a video say. "
+            "The preview's picture is always saved. The linked file is only "
+            "fetched with this ticked; otherwise it's written down with its "
+            "size, so you can see it was there.",
+            name="Download files that links point to hint", height=80),
+            flag=wx.EXPAND | wx.ALL, border=8)
+
         self.cap_field = self._field(
             panel, outer, "S&kip files larger than, in MB:",
             str(self._values.get("max_media_mb", 0)),
@@ -377,6 +392,7 @@ class SettingsFrame(wx.Frame):
         values["pause_between_messages"] = self.pause_field.GetValue().strip()
         values["pause_between_media"] = self.media_pause_field.GetValue().strip()
         values["download_media"] = bool(self.media_box.GetValue())
+        values["download_linked_files"] = bool(self.linked_box.GetValue())
         values["max_media_mb"] = self.cap_field.GetValue().strip()
         values["on_stall"] = ("stop" if self.stall_choice.GetSelection() == 1
                               else "later")

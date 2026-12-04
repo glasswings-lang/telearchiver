@@ -180,6 +180,14 @@ check("a small pause is described in seconds per thousand",
 check("a large one is described in minutes",
       "minutes" in sw.describe_pace({"pause_between_messages": 1.0}))
 
+# --- Download files that links point to: off to start, and saved ------------
+check("Download files that links point to starts unticked",
+      frame.linked_box.GetValue() is False)
+check("...and is in the tab order, with its hint", frame.linked_box in focusable)
+frame.linked_box.SetValue(True)
+frame._on_save(None)
+check("...and ticking it is saved", settings_mod.load()["download_linked_files"] is True)
+
 # --- the Status box keeps what was said, newest first ---------------------
 frame._say("first line", speak=False)
 frame._say("second line", speak=False)

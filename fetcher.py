@@ -251,6 +251,9 @@ class Run:
         if not want_media:
             media["not_saved"] = "downloads are switched off"
             return media
+        if kindword == "link preview":
+            return await self._link_preview(client, message, conv, title,
+                                            media, size, pause_media)
         if cap_mb and size and size > cap_mb * 1024 * 1024:
             media["not_saved"] = "larger than the %d MB limit" % cap_mb
             return media
@@ -327,8 +330,55 @@ class Run:
             return None
         return tg.entity_title(sender)
 
+    async def _link_preview(self, client, message, conv, title, media, size,
+                            pause_media):
+        """A link someone posted. Its preview picture is saved; the file the
+        link points to is fetched only with "Download files that links point
+        to" ticked, and otherwise written down with its size."""
+        web = getattr(message, "web_preview", None)
+        url = getattr(web, "url", None)
+        if url:
+            media["url"] = url
+        linked = getattr(web, "document", None)
+        picture = getattr(web, "photo", None)
+        cap_mb = int(self.values.get("max_media_mb") or 0)
+        too_big = bool(cap_mb and size and size > cap_mb * 1024 * 1024)
+        if (linked is not None and self.values.get("download_linked_files")
+                and not too_big):
+            saved, why = await self._download(client, message, conv, title,
+                                              size, "file a link points to")
+            if saved:
+                media["saved_as"] = saved
+            else:
+                media["not_saved"] = ("not downloaded yet: %s; the next run "
+                                      "tries it again"
+                                      % (why or "download failed"))
+                media["owed"] = True
+                self.still_owed += 1
+            await self.pacer.pause(pause_media)
+            return media
+        if linked is not None and too_big:
+            media["linked_not_saved"] = (
+                "the file this link points to (%s) isn't downloaded: it's "
+                "larger than the %d MB limit" % (size_words(size), cap_mb))
+        elif linked is not None:
+            media["linked_not_saved"] = (
+                "the file this link points to%s isn't downloaded, because "
+                "Download files that links point to is off"
+                % ((" (%s)" % size_words(size)) if size else ""))
+        if picture is not None:
+            saved, _why = await self._download(client, message, conv, title,
+                                               0, "link preview picture",
+                                               what=picture)
+            if saved:
+                media["saved_as"] = saved
+            await self.pacer.pause(pause_media)
+        if not media.get("saved_as") and not media.get("linked_not_saved"):
+            media["not_saved"] = "nothing to save but the link itself"
+        return media
+
     async def _download(self, client, message, conv, title, size=0,
-                        kind="file"):
+                        kind="file", what=None):
         """Fetch one file. Returns (saved name, None) or (None, why not).
 
         Never silent (4 Dec 2026): a big file is announced with its size,
@@ -350,8 +400,8 @@ class Run:
         for attempt in (1, 2):
             try:
                 path = await self.pacer.run(
-                    lambda: self._watched_download(client, message, conv,
-                                                   name, title, big),
+                    lambda: self._watched_download(client, what or message,
+                                                   conv, name, title, big),
                     "downloading a file from %s" % title)
             except tg.Stopped:
                 raise

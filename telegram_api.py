@@ -80,7 +80,15 @@ def peer_key(entity):
 
 
 def media_kind(message):
-    """A word for what the attachment is, or None."""
+    """A word for what the attachment is, or None.
+
+    A link preview comes first (4 Dec 2026): Telethon reports a preview's
+    little picture as the message's `photo` and the linked file as its
+    `document`, so a link to a 400 MB video was announced as "a photo" and
+    the whole linked file was fetched. Nobody sent that file; a link did.
+    """
+    if getattr(message, "web_preview", None) is not None:
+        return "link preview"
     if getattr(message, "sticker", None):
         return "sticker"
     if getattr(message, "photo", None):
@@ -101,7 +109,8 @@ def media_kind(message):
 
 
 def media_bytes(message):
-    """Size in bytes if Telegram said, else 0."""
+    """Size in bytes if Telegram said, else 0. For a link preview, the size
+    of the file the link points to, if it carries one."""
     doc = getattr(message, "document", None)
     if doc is not None and getattr(doc, "size", None):
         return int(doc.size)

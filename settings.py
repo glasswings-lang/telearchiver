@@ -31,6 +31,10 @@ DEFAULTS = {
     "pause_between_media": 0.5,
     "pause_between_chats": 2.0,
     "download_media": True,
+    # A link preview's picture is saved; the file a link points to (a whole
+    # video behind a link, say) only when this is on. Off, it's written down
+    # with its size.
+    "download_linked_files": False,
     # Media above this is recorded but not downloaded. 0 means no limit.
     "max_media_mb": 0,
     # Conversations left out, by unique id (conversations.py). Everything

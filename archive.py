@@ -214,6 +214,8 @@ def as_line(msg):
         else:
             why = media.get("not_saved") or "not downloaded"
             bits.append("[%s, %s]" % (media.get("kind") or "media", why))
+        if media.get("linked_not_saved"):
+            bits.append("[%s]" % media["linked_not_saved"])
     return " ".join(b for b in bits if b).rstrip()
 
 
